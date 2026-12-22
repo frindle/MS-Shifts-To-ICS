@@ -56,10 +56,17 @@ function scheduleDailyAlarm() {
 
 // ─── Alarm Handler ───────────────────────────────────────────────────────────
 
+const CATCHUP_ALARM = 'daily-shifts-export-catchup';
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === ALARM_NAME) {
-    await runExport({ auto: true });
+  if (alarm.name !== ALARM_NAME && alarm.name !== CATCHUP_ALARM) return;
+  // A run missed while Chrome was closed or the Mac asleep fires at launch or wake, before the
+  // network and Teams are up: run it 90 seconds later instead.
+  if (Date.now() - alarm.scheduledTime > 5 * 60 * 1000) {
+    chrome.alarms.create(CATCHUP_ALARM, { when: Date.now() + 90 * 1000 });
+    return;
   }
+  await runExport({ auto: true });
 });
 
 // ─── Progress Helpers ─────────────────────────────────────────────────────────

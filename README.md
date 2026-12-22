@@ -51,6 +51,9 @@ Open **Shift location** in the popup and enter your work address, and optionally
 
 ## Changelog
 
+### v1.74
+- **A daily export missed while Chrome was closed or the Mac asleep no longer fails.** Chrome fires a missed alarm the moment it launches or wakes, before the network and Teams are up. That run now starts 90 seconds later; an on-time daily export still runs right away.
+
 ### v1.73 (Firefox v1.69)
 - **"Last export" always updates after a good export.** It is recorded as soon as the shifts are read, so a slow or failing calendar destination can no longer leave it on an old date.
 - **Nextcloud errors say what failed.** Instead of a bare "Failed to fetch", the popup names the CalDAV step (discover, list, create, upload, delete) and the reason: no answer, a missing site permission, a redirect, or the server's status. URLs, paths and credentials are never shown.
