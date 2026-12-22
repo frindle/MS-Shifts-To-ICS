@@ -346,7 +346,7 @@ async function fetchShifts() {
   }
 }
 
-async function runExport({ auto = false, skipICloud = false, skipNextcloud = false } = {}) {
+async function runExport({ auto = false, force = false, skipICloud = false, skipNextcloud = false } = {}) {
   const { syncRunning } = await browser.storage.local.get('syncRunning');
   if (syncRunning) return { success: false, error: 'Sync already in progress' };
 
@@ -372,6 +372,18 @@ async function runExport({ auto = false, skipICloud = false, skipNextcloud = fal
       if (/^\d{4}\b/.test(e.summary)) return false;
       return isEligibleOpenShift(e, scheduled);
     });
+
+    // A scrape with no future shifts while history still has some is treated as a
+    // bad read, not a cleared schedule: syncing it would delete every future event.
+    const nowMs = Date.now();
+    const { storedEvents: prevEvents } = await browser.storage.local.get('storedEvents');
+    if (!force && !events.some((e) => e.startMs > nowMs) && Array.isArray(prevEvents) && prevEvents.some((e) => e && e.startMs > nowMs)) {
+      const msg = 'Teams returned no upcoming shifts; calendars left unchanged. Run a manual sync to accept an empty schedule.';
+      browser.storage.local.set({ lastError: msg, lastErrorTime: Date.now() + 1, lastErrorScope: 'export' });
+      if (auto) browser.notifications.create('sync-failed', { type: 'basic', iconUrl: 'icon128.png', title: 'Teams Shifts — Sync Skipped', message: msg });
+      clearProgress();
+      return { success: false, error: msg };
+    }
 
     const mergedEvents = await mergeWithHistory(events);
     const mergedICS = generateICS(mergedEvents);
@@ -549,6 +561,8 @@ async function mergeWithHistory(newEvents) {
 }
 
 // Generate an ICS string from a flat array of { summary, startMs, endMs }
+const shiftUid = (e) => `teams-shift-${e.startMs}-${e.summary.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+
 function generateICS(events) {
   const pad = (n) => String(n).padStart(2, '0');
 
@@ -569,10 +583,10 @@ function generateICS(events) {
     'X-WR-CALNAME:Teams Shifts',
   ];
 
-  events.forEach((ev, i) => {
+  events.forEach((ev) => {
     const summaryText = ev.isOpenShift ? (ev.isAvailabilitySignup ? ev.summary : `OPEN: ${ev.summary}`) : ev.summary;
     lines.push('BEGIN:VEVENT');
-    lines.push(`UID:teams-shift-${ev.startMs}-${i}@shifts-export`);
+    lines.push(`UID:${shiftUid(ev)}@shifts-export`);
     lines.push(`DTSTAMP:${toICSDate(Date.now())}`);
     if (ev.isAllDay) {
       lines.push(`DTSTART;VALUE=DATE:${toICSDateOnlyStr(ev.startMs)}`);
@@ -1053,12 +1067,12 @@ class CalDAVClient {
     // fills 0→1 over real uploads, not skipped open shifts.
     const total = events.filter((e) => {
       if (!e.isOpenShift || e.isAvailabilitySignup) return true;
-      const uid = `teams-shift-${e.startMs}-${e.summary.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+      const uid = shiftUid(e);
       return !syncedOpenShiftUids.has(uid);
     }).length || 1;
 
     for (const event of events) {
-      const uid = `teams-shift-${event.startMs}-${event.summary.replace(/[^a-zA-Z0-9]/g, '').toLowerCase()}`;
+      const uid = shiftUid(event);
       currentUids.add(uid);
 
       if (event.isOpenShift && !event.isAvailabilitySignup) {
@@ -1398,7 +1412,7 @@ browser.runtime.onMessage.addListener((msg) => {
   }
 
   if (msg.action === 'EXPORT_NOW') {
-    return runExport({ auto: false });
+    return runExport({ auto: false, force: true });
   }
 
   if (msg.action === 'GET_STATUS') {
@@ -1444,7 +1458,7 @@ browser.runtime.onMessage.addListener((msg) => {
         const { importToOutlook, importToiCloud, importToNextcloud } = await browser.storage.local.get(['importToOutlook', 'importToiCloud', 'importToNextcloud']);
 
         // Scrape fresh shifts — skip iCloud sync here; we handle it below with a full clear+resync
-        const exportResult = await runExport({ auto: false, skipICloud: true, skipNextcloud: true });
+        const exportResult = await runExport({ auto: false, force: true, skipICloud: true, skipNextcloud: true });
         if (!exportResult.success) {
           return { success: false, error: exportResult.error };
         }
