@@ -235,8 +235,11 @@ async function fetchShifts() {
       throw new Error('No teams found in Shifts. Make sure you have a schedule set up in Teams Shifts.');
     }
 
-  const startTime = new Date();
-  startTime.setHours(0, 0, 0, 0);
+  // A week back, so a shift added after one export and over before the next (last-minute OT) is still exported.
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const startTime = new Date(todayStart);
+  startTime.setDate(startTime.getDate() - 7);
   const endTime = getTargetEndDate();
   const params = new URLSearchParams({
     teamIds: teamIds.join(','),
@@ -280,7 +283,7 @@ async function fetchShifts() {
       }
       for (const shift of (data.openShifts || data.OpenShifts || [])) {
         const parsed = parseShiftItem(shift);
-        if (parsed) rawOpenShifts.push({ parsed, id: shift.id });
+        if (parsed && parsed.endMs > todayStart.getTime()) rawOpenShifts.push({ parsed, id: shift.id });
         // Extract tenantId from open shift objects — most reliable source
         if (!capturedTenantId && shift.tenantId) capturedTenantId = shift.tenantId;
       }
@@ -341,7 +344,8 @@ async function fetchShifts() {
       }
     }
 
-    if (attempt === 0 && events.length === 0) { capturedShiftsHeaders = null; continue; }
+    // Nothing from today on is an empty read, even with past-week shifts in it: retry with fresh auth.
+    if (attempt === 0 && !events.some((e) => e.endMs > todayStart.getTime())) { capturedShiftsHeaders = null; continue; }
     return events;
   }
 }
@@ -364,7 +368,8 @@ async function runExport({ auto = false, force = false, skipICloud = false, skip
     setProgress('Processing shifts...', 70);
 
     const { includeOpenShifts, includeSignedUpSlots } = await browser.storage.local.get(['includeOpenShifts', 'includeSignedUpSlots']);
-    const scheduled = events.filter((e) => !e.isOpenShift);
+    const dayStart = new Date().setHours(0, 0, 0, 0); // open-shift rules ignore the past week, as before the look-back
+    const scheduled = events.filter((e) => !e.isOpenShift && e.endMs > dayStart);
     events = events.filter((e) => {
       if (!e.isOpenShift) return true;
       if (e.isAvailabilitySignup) return includeSignedUpSlots === true;
@@ -553,7 +558,11 @@ async function mergeWithHistory(newEvents) {
     if (typeof e.startMs !== 'number' || typeof e.endMs !== 'number') return false;
     return e.endMs < now && !excluded.has(e.startMs);
   });
-  const filtered = newEvents.filter((e) => !excluded.has(e.startMs));
+  // A shift that already ended and overlaps a stored one is that shift edited in Teams (new time or title):
+  // keep the exported copy, or it shows twice, since past calendar events are never deleted.
+  const storedShifts = pastStored.filter((e) => !e.isOpenShift && !e.isAllDay);
+  const filtered = newEvents.filter((e) => !excluded.has(e.startMs)
+    && !(e.endMs < now && storedShifts.some((s) => s.startMs < e.endMs && e.startMs < s.endMs)));
   const merged = deduplicateEvents([...pastStored, ...filtered]);
 
   await browser.storage.local.set({ storedEvents: merged });

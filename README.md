@@ -51,6 +51,10 @@ Open **Shift location** in the popup and enter your work address, and optionally
 
 ## Changelog
 
+### v1.75
+- **A shift added at the last minute is no longer lost.** Each export used to read shifts from midnight of the day it ran, so a shift added after one export and over before the next (a last-minute OT shift) was never exported. Exports now read from a week back. A past shift already in the history keeps its stored copy, so nothing already exported changes; open shifts that already ended are still left out.
+- **An empty read from Teams no longer clears future shifts.** If Teams returns no upcoming shifts while the history still has some, the automatic export leaves the calendars alone and says so; a manual export accepts the empty schedule. Calendar event IDs no longer depend on list order.
+
 ### v1.74
 - **A daily export missed while Chrome was closed or the Mac asleep no longer fails.** Chrome fires a missed alarm the moment it launches or wakes, before the network and Teams are up. That run now starts 90 seconds later; an on-time daily export still runs right away.
 
