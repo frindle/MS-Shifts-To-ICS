@@ -235,8 +235,11 @@ async function fetchShifts() {
       throw new Error('No teams found in Shifts. Make sure you have a schedule set up in Teams Shifts.');
     }
 
-  const startTime = new Date();
-  startTime.setHours(0, 0, 0, 0);
+  // A week back, so a shift added after one export and over before the next (last-minute OT) is still exported.
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const startTime = new Date(todayStart);
+  startTime.setDate(startTime.getDate() - 7);
   const endTime = getTargetEndDate();
   const params = new URLSearchParams({
     teamIds: teamIds.join(','),
@@ -280,7 +283,7 @@ async function fetchShifts() {
       }
       for (const shift of (data.openShifts || data.OpenShifts || [])) {
         const parsed = parseShiftItem(shift);
-        if (parsed) rawOpenShifts.push({ parsed, id: shift.id });
+        if (parsed && parsed.endMs > todayStart.getTime()) rawOpenShifts.push({ parsed, id: shift.id });
         // Extract tenantId from open shift objects — most reliable source
         if (!capturedTenantId && shift.tenantId) capturedTenantId = shift.tenantId;
       }
