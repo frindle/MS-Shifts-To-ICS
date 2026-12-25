@@ -448,7 +448,7 @@ clearReimportBtn.addEventListener('click', () => {
     }
 
     if (response && response.success) {
-      let msg = `Done — cleared old events, imported ${response.count ?? '?'} shifts.`;
+      let msg = `Done — imported ${response.count ?? '?'} shifts.`;
       if (response.icloudResult) {
         msg += response.icloudResult.success
           ? ' iCloud cleared & re-synced.'
