@@ -51,6 +51,9 @@ Open **Shift location** in the popup and enter your work address, and optionally
 
 ## Changelog
 
+### v1.78
+- **Clear & Re-import reads five years back from Teams**, not one. Shifts older than a year were missing after a re-import. Teams may keep less than that; what it returns is used.
+
 ### v1.77
 - **Clear & Re-import no longer loses past shifts.** It used to empty the calendar first and then upload only the shifts in the extension's own history, so anything older was gone. Now nothing is deleted first: every shift is rewritten in place, upcoming shifts that Teams no longer has are removed, and past shifts the exporter can't supply again stay.
 - **Clear & Re-import reads the past year from Teams**, so older shifts come back to the calendar. If Teams refuses older dates, what it did return is used.
