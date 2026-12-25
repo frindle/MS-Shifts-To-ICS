@@ -66,8 +66,18 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     chrome.alarms.create(CATCHUP_ALARM, { when: Date.now() + 90 * 1000 });
     return;
   }
-  await runExport({ auto: true });
+  await oneAtATime(() => runExport({ auto: true }));
 });
+
+// Two overlapping exports write the same shifts at once and the server refuses one (HTTP 409).
+// The stored syncRunning flag can't prevent that: Cancel clears it while the old run is still going.
+// In memory on purpose: a restarted worker has no export running.
+let exportBusy = false;
+async function oneAtATime(run) {
+  if (exportBusy) return { success: false, error: 'A sync is still running or stopping. Try again in a minute.' };
+  exportBusy = true;
+  try { return await run(); } finally { exportBusy = false; }
+}
 
 // ─── Progress Helpers ─────────────────────────────────────────────────────────
 
@@ -190,7 +200,10 @@ async function ensureShiftsFrameLoaded() {
   return false;
 }
 
-async function fetchShifts() {
+// How far back Clear & Re-import reads from Teams.
+const HISTORY_DAYS = 365;
+
+async function fetchShifts(historyDays = 0) {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (!capturedShiftsHeaders) {
       await ensureShiftsFrameLoaded();
@@ -247,15 +260,24 @@ async function fetchShifts() {
     const startTime = new Date(todayStart);
     startTime.setDate(startTime.getDate() - 7);
     const endTime = getTargetEndDate();
-    const params = new URLSearchParams({
+    const rangeUrl = (from, to) => `${capturedApiBase}/users/me/dataindaterange?${new URLSearchParams({
       teamIds: teamIds.join(','),
-      startTime: startTime.toISOString(),
-      endTime: endTime.toISOString(),
+      startTime: from.toISOString(),
+      endTime: to.toISOString(),
       includeShifts: 'true',
       includeNotes: 'true',
       includeOpenShifts: 'true',
       includeDraft: 'true',
-    });
+    })}`;
+    // Older shifts in 60-day pieces (about the size of the normal range), newest first.
+    const older = [];
+    for (let to = startTime, d = 7; d < historyDays; d += 60) {
+      const from = new Date(to);
+      from.setDate(from.getDate() - 60);
+      older.push(rangeUrl(from, to));
+      to = from;
+    }
+    let inOlder = false;
 
     const parseShiftItem = (item) => {
       const start = new Date(item.startTime || item.startDateTime || item.StartDateTime || item.start);
@@ -270,13 +292,15 @@ async function fetchShifts() {
 
     const events = [];
     const rawOpenShifts = []; // collected during pagination; marked isAvailabilitySignup after sign-up fetch
-    let nextUrl = `${capturedApiBase}/users/me/dataindaterange?${params}`;
+    let nextUrl = rangeUrl(startTime, endTime);
     let pageCount = 0;
 
-    while (nextUrl && pageCount < 20) {
+    while (nextUrl && pageCount < (historyDays ? 100 : 20)) {
       const resp = await fetch(nextUrl, { headers });
       const text = await resp.text();
       if (!resp.ok || text.trimStart().startsWith('<')) {
+        // Teams may not serve shifts this old: keep what was read. Past calendar events are never deleted.
+        if (inOlder) { console.warn('[ShiftsExport] Older shifts refused:', resp.status); break; }
         capturedShiftsHeaders = null;
         if (attempt === 0) { nextUrl = null; break; }
         throw new Error(`Shifts API ${resp.status}: ${text.slice(0, 200)}`);
@@ -304,6 +328,7 @@ async function fetchShifts() {
       }
 
       nextUrl = data.nextLink || data['@odata.nextLink'] || null;
+      if (!nextUrl && older.length) { nextUrl = older.shift(); inOlder = true; }
       pageCount++;
     }
 
@@ -357,7 +382,7 @@ async function fetchShifts() {
   }
 }
 
-async function runExport({ auto = false, force = false, skipICloud = false, skipNextcloud = false } = {}) {
+async function runExport({ auto = false, force = false, skipICloud = false, skipNextcloud = false, historyDays = 0 } = {}) {
   const { syncRunning } = await chrome.storage.local.get('syncRunning');
   if (syncRunning) return { success: false, error: 'Sync already in progress' };
 
@@ -370,7 +395,7 @@ async function runExport({ auto = false, force = false, skipICloud = false, skip
     setProgress('Fetching shifts...', 10);
     await checkCancelled();
 
-    let events = await fetchShifts();
+    let events = await fetchShifts(historyDays);
     await checkCancelled();
     setProgress('Processing shifts...', 70);
 
@@ -1051,8 +1076,8 @@ class CalDAVClient {
   // to track ETags while still satisfying iCloud's precondition requirements.
   // Retries up to 2 times on timeout/network errors to handle iCloud stalls.
   // existingUrl: where the server already holds this UID (its filename may differ).
-  // Another app can add the same shift after the sync read the calendar (an import of
-  // the .ics file); the server then refuses the UID, so look its address up again.
+  // The same shift can appear under another filename after the sync read the calendar;
+  // the server then refuses the UID, so look its address up again.
   async putEvent(calendarUrl, uid, icsContent, existingUrl = null) {
     const base = calendarUrl.endsWith('/') ? calendarUrl : calendarUrl + '/';
     let url = existingUrl || `${base}${uid}.ics`;
@@ -1091,14 +1116,6 @@ class CalDAVClient {
   }
 
   // Delete every teams-shift-* event from the calendar regardless of date
-  async clearAllOurEvents(calendarUrl) {
-    const existingOurEvents = await this.getOurEvents(calendarUrl);
-    for (const [uid, { url }] of existingOurEvents) {
-      await this.deleteEvent(url);
-      console.info(`[${this.label}] Cleared event:`, uid);
-    }
-  }
-
   // Sync events to iCloud:
   // - Scheduled shifts: always upsert (add new, update existing)
   // - Open shifts: only add if never synced before; if user deleted one from
@@ -1295,6 +1312,8 @@ async function getNextcloudClient() {
   };
 }
 
+// Rewrites every shift in place and removes upcoming ones Teams no longer has. Never empties the
+// calendar first: what the history or Teams can't supply again would be lost.
 async function clearAndResyncToiCloud() {
   // No overall Promise.race timeout here — per-request 20s timeouts in request()
   // are sufficient. Using Promise.race causes a goroutine leak where syncEvents
@@ -1320,23 +1339,16 @@ async function clearAndResyncToiCloud() {
 
     setProgress('Loading Work Shifts calendar…', 71);
     const calendarUrl = await client.findOrCreateCalendar('Work Shifts');
-    setProgress('Clearing Work Shifts calendar…', 73);
-    await client.clearAllOurEvents(calendarUrl);
-
     const signupCalendarUrl = await client.findOrCreateCalendar('Open Time Signup');
-    setProgress('Clearing Open Time Signup calendar…', 75);
-    await client.clearAllOurEvents(signupCalendarUrl);
 
     // Reset open shift tracking BEFORE re-syncing so all open shifts are re-added
     await chrome.storage.local.set({ syncedOpenShiftUids: [] });
     await client.syncEvents(calendarUrl, regularEvents, (step, fraction) => {
       setProgress(step, 80 + Math.round(fraction * (signupEvents.length ? 9 : 18)));
     });
-    if (signupEvents.length) {
-      await client.syncEvents(signupCalendarUrl, signupEvents, (step, fraction) => {
-        setProgress(step, 89 + Math.round(fraction * 9));
-      });
-    }
+    await client.syncEvents(signupCalendarUrl, signupEvents, (step, fraction) => {
+      setProgress(step, 89 + Math.round(fraction * 9));
+    });
     console.info('[ShiftsExport] iCloud clear & resync complete —', lastEvents.length, 'events');
     return { success: true };
   } catch (err) {
@@ -1392,6 +1404,8 @@ async function syncToiCloud(events) {
   }
 }
 
+// Rewrites every shift in place and removes upcoming ones Teams no longer has. Never empties the
+// calendar first: what the history or Teams can't supply again would be lost.
 async function clearAndResyncToNextcloud() {
   const { syncRunning } = await chrome.storage.local.get('syncRunning');
   if (syncRunning) return { success: false, error: 'Sync already in progress' };
@@ -1412,22 +1426,15 @@ async function clearAndResyncToNextcloud() {
 
     setProgress(`Loading ${calendarName} calendar…`, 71);
     const calendarUrl = await client.findOrCreateCalendar(calendarName);
-    setProgress(`Clearing ${calendarName} calendar…`, 73);
-    await client.clearAllOurEvents(calendarUrl);
-
     const signupCalendarUrl = await client.findOrCreateCalendar('Open Time Signup');
-    setProgress('Clearing Open Time Signup calendar…', 75);
-    await client.clearAllOurEvents(signupCalendarUrl);
 
     await chrome.storage.local.set({ nextcloudSyncedOpenShiftUids: [] });
     await client.syncEvents(calendarUrl, regularEvents, (step, fraction) => {
       setProgress(step, 80 + Math.round(fraction * (signupEvents.length ? 9 : 18)));
     });
-    if (signupEvents.length) {
-      await client.syncEvents(signupCalendarUrl, signupEvents, (step, fraction) => {
-        setProgress(step, 89 + Math.round(fraction * 9));
-      });
-    }
+    await client.syncEvents(signupCalendarUrl, signupEvents, (step, fraction) => {
+      setProgress(step, 89 + Math.round(fraction * 9));
+    });
     console.info('[ShiftsExport] Nextcloud clear & resync complete —', lastEvents.length, 'events');
     return { success: true };
   } catch (err) {
@@ -1487,7 +1494,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'EXPORT_NOW') {
-    runExport({ auto: false, force: true }).then((r) => {
+    oneAtATime(() => runExport({ auto: false, force: true })).then((r) => {
       try { sendResponse(r); } catch {}
     });
     return true;
@@ -1549,12 +1556,12 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.action === 'CLEAR_AND_REIMPORT') {
-    (async () => {
+    oneAtATime(async () => {
       try {
         const { importToOutlook, importToiCloud, importToNextcloud } = await chrome.storage.local.get(['importToOutlook', 'importToiCloud', 'importToNextcloud']);
 
         // Scrape fresh shifts — skip iCloud sync here; we handle it below with a full clear+resync
-        const exportResult = await runExport({ auto: false, force: true, skipICloud: true, skipNextcloud: true });
+        const exportResult = await runExport({ auto: false, force: true, skipICloud: true, skipNextcloud: true, historyDays: HISTORY_DAYS });
         if (!exportResult.success) {
           try { sendResponse({ success: false, error: exportResult.error }); } catch {}
           return;
@@ -1612,7 +1619,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         await chrome.storage.local.set({ lastError: err.message, lastErrorTime: Date.now() + 1, lastErrorScope: 'export' }).catch(() => {});
         try { sendResponse({ success: false, error: err.message }); } catch {}
       }
-    })();
+    }).then((r) => { try { if (r) sendResponse(r); } catch {} }); // only a refused start returns something
     return true;
   }
 });

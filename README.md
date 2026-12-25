@@ -51,8 +51,13 @@ Open **Shift location** in the popup and enter your work address, and optionally
 
 ## Changelog
 
+### v1.77
+- **Clear & Re-import no longer loses past shifts.** It used to empty the calendar first and then upload only the shifts in the extension's own history, so anything older was gone. Now nothing is deleted first: every shift is rewritten in place, upcoming shifts that Teams no longer has are removed, and past shifts the exporter can't supply again stay.
+- **Clear & Re-import reads the past year from Teams**, so older shifts come back to the calendar. If Teams refuses older dates, what it did return is used.
+- **Only one export runs at a time.** Pressing Cancel and starting again, or starting a second export while one ran, let both write to the calendar at once. A second start now says that a sync is still running or stopping.
+
 ### v1.76
-- **"Calendar object with uid already exists" (HTTP 409) no longer stops the sync.** If another app adds the same shift to the calendar while the sync is running (for example an import of the exported .ics file), the server refuses the exporter's copy. The exporter now looks up where the server holds that shift, updates it there and goes on with the rest.
+- **"Calendar object with uid already exists" (HTTP 409) no longer stops the sync.** When the calendar already holds a shift under another filename, the server refuses the exporter's copy. The exporter now looks up where the server holds that shift, updates it there and goes on with the rest. Two exports running at once could cause this; see v1.77.
 
 ### v1.75
 - **A shift added at the last minute is no longer lost.** Each export used to read shifts from midnight of the day it ran, so a shift added after one export and over before the next (a last-minute OT shift) was never exported. Exports now read from a week back. A past shift already in the history keeps its stored copy, so nothing already exported changes; open shifts that already ended are still left out.
