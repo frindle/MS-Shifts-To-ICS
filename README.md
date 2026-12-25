@@ -51,6 +51,9 @@ Open **Shift location** in the popup and enter your work address, and optionally
 
 ## Changelog
 
+### v1.76
+- **"Calendar object with uid already exists" (HTTP 409) no longer stops the sync.** If another app adds the same shift to the calendar while the sync is running (for example an import of the exported .ics file), the server refuses the exporter's copy. The exporter now looks up where the server holds that shift, updates it there and goes on with the rest.
+
 ### v1.75
 - **A shift added at the last minute is no longer lost.** Each export used to read shifts from midnight of the day it ran, so a shift added after one export and over before the next (a last-minute OT shift) was never exported. Exports now read from a week back. A past shift already in the history keeps its stored copy, so nothing already exported changes; open shifts that already ended are still left out.
 - **An empty read from Teams no longer clears future shifts.** If Teams returns no upcoming shifts while the history still has some, the automatic export leaves the calendars alone and says so; a manual export accepts the empty schedule. Calendar event IDs no longer depend on list order.
