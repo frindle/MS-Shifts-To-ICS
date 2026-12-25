@@ -1,8 +1,8 @@
-// node tests/clear-reimport.test.js: Clear & Re-import brings the past year back from Teams, deletes no past event
+// node tests/clear-reimport.test.js: Clear & Re-import brings five years back from Teams, deletes no past event
 // it can't bring back, and no second export starts while one runs, even after Cancel.
 const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const H = 3600e3, D = 24 * H, today = +new Date().setHours(0, 0, 0, 0);
-const shifts = [[-400, 'TOO OLD'], [-200, 'D1A'], [-30, 'D2A'], [2, 'D3A']].map(([d, title]) => (
+const shifts = [[-2000, 'TOO OLD'], [-700, 'D1A'], [-30, 'D2A'], [2, 'D3A']].map(([d, title]) => (
   { id: title, title, startTime: new Date(today + d * D + 6 * H).toISOString(), endTime: new Date(today + d * D + 16 * H).toISOString() }));
 const uid = (day, title) => `teams-shift-${today + day * D + 6 * H}-${title.toLowerCase()}`;
 
@@ -56,10 +56,10 @@ async function run({ refuseOlder }) {
   const r = await send('CLEAR_AND_REIMPORT');
   assert.equal(r.success, true, JSON.stringify(r));
   assert.equal(most, 1);
-  const want = [uid(-500, 'GONE'), uid(-30, 'D2A'), uid(2, 'D3A'), ...(refuseOlder ? [] : [uid(-200, 'D1A')])];
+  const want = [uid(-500, 'GONE'), uid(-30, 'D2A'), uid(2, 'D3A'), ...(refuseOlder ? [] : [uid(-700, 'D1A')])];
   assert.deepEqual([...server].sort(), want.sort());
   if (!refuseOlder) {
-    assert(ranges.at(-1)[0] <= today - 365 * D);
+    assert(ranges.at(-1)[0] <= today - 5 * 365 * D);
     for (let i = 1; i < ranges.length; i++) assert.equal(ranges[i][1], ranges[i - 1][0]); // no gaps
   }
   assert.equal((await send('EXPORT_NOW')).success, true); // the lock is released

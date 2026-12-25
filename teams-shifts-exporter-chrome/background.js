@@ -201,7 +201,7 @@ async function ensureShiftsFrameLoaded() {
 }
 
 // How far back Clear & Re-import reads from Teams.
-const HISTORY_DAYS = 365;
+const HISTORY_DAYS = 5 * 365;
 
 async function fetchShifts(historyDays = 0) {
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -295,7 +295,7 @@ async function fetchShifts(historyDays = 0) {
     let nextUrl = rangeUrl(startTime, endTime);
     let pageCount = 0;
 
-    while (nextUrl && pageCount < (historyDays ? 100 : 20)) {
+    while (nextUrl && pageCount < (historyDays ? 400 : 20)) {
       const resp = await fetch(nextUrl, { headers });
       const text = await resp.text();
       if (!resp.ok || text.trimStart().startsWith('<')) {
@@ -328,7 +328,10 @@ async function fetchShifts(historyDays = 0) {
       }
 
       nextUrl = data.nextLink || data['@odata.nextLink'] || null;
-      if (!nextUrl && older.length) { nextUrl = older.shift(); inOlder = true; }
+      if (!nextUrl && older.length) {
+        nextUrl = older.shift(); inOlder = true;
+        setProgress('Fetching older shifts...', 69 - Math.min(older.length, 58)); // moves, so the watchdog doesn't cancel a long read
+      }
       pageCount++;
     }
 
