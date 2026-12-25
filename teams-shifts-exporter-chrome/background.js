@@ -1051,9 +1051,11 @@ class CalDAVClient {
   // to track ETags while still satisfying iCloud's precondition requirements.
   // Retries up to 2 times on timeout/network errors to handle iCloud stalls.
   // existingUrl: where the server already holds this UID (its filename may differ).
+  // Another app can add the same shift after the sync read the calendar (an import of
+  // the .ics file); the server then refuses the UID, so look its address up again.
   async putEvent(calendarUrl, uid, icsContent, existingUrl = null) {
     const base = calendarUrl.endsWith('/') ? calendarUrl : calendarUrl + '/';
-    const url = existingUrl || `${base}${uid}.ics`;
+    let url = existingUrl || `${base}${uid}.ics`;
     const headers = { 'Content-Type': 'text/calendar; charset=utf-8' };
 
     let lastErr;
@@ -1065,7 +1067,12 @@ class CalDAVClient {
           res = await this.request(url, 'PUT', icsContent, headers, 'put');
         }
         if (res.status < 200 || res.status >= 300) {
-          throw await this.failure(res, 'put');
+          const err = await this.failure(res, 'put');
+          if ([400, 403, 409].includes(res.status)) {
+            existingUrl = (await this.getOurEvents(calendarUrl)).get(uid)?.url || existingUrl;
+            url = existingUrl || url;
+          }
+          throw err;
         }
         return; // success
       } catch (err) {
